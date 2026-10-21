@@ -31,6 +31,8 @@ Controlled by env vars:
                                         process sees is copied here verbatim,
                                         before bin/raw-parquet-export-all.sh's
                                         own trap can delete the original.
+  FAKE_EXPORTER_CONFIG_CAPTURE=/path    Appended with the ``--config`` path of every
+                                        ``export`` call (profile selection tests).
 """
 
 from __future__ import annotations
@@ -148,6 +150,10 @@ def _write_manifest(
 
 
 def cmd_export(args: list[str]) -> int:
+    config_capture = os.environ.get("FAKE_EXPORTER_CONFIG_CAPTURE")
+    if config_capture:
+        with open(config_capture, "a", encoding="utf-8") as f:
+            f.write(f"{_opt(args, '--config')}\n")
     runtime_path = _opt(args, "--runtime")
     _capture_runtime(runtime_path)
     runtime = _load_runtime(runtime_path)

@@ -434,6 +434,7 @@ mod tests {
             output_partitions: Vec::new(),
             order_by: Vec::new(),
             jsonb_columns: Vec::new(),
+            columns: None,
         }
     }
 

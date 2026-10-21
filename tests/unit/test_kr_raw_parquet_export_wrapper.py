@@ -98,6 +98,48 @@ def test_wrapper_consistent_snapshot_env_and_invalid_value(tmp_path: Path) -> No
     assert not capture2.exists()
 
 
+def test_wrapper_profile_and_jobs_default_to_previous_behaviour(tmp_path: Path) -> None:
+    result, capture, _ = _run_wrapper(tmp_path, ["--snapshot-date", "2026-09-30"])
+    assert result.returncode == 0, result.stderr
+    args = capture.read_text()
+    assert "--jobs 1 " in args
+    assert "--profile" not in args
+
+
+def test_wrapper_nightly_profile_and_jobs_env(tmp_path: Path) -> None:
+    result, capture, _ = _run_wrapper(
+        tmp_path,
+        ["--snapshot-date", "2026-09-30"],
+        {"SDC_KR_EXPORT_PROFILE": "nightly", "SDC_KR_EXPORT_JOBS": "2"},
+    )
+    assert result.returncode == 0, result.stderr
+    args = capture.read_text()
+    assert "--route remote --direct-db --jobs 2 --no-build --snapshot-date 2026-09-30" in args
+    assert args.split("collector ", 1)[1].rstrip().endswith("--profile nightly")
+    assert "--force" not in args and "--no-validate" not in args
+
+
+@pytest.mark.parametrize(
+    "env",
+    [
+        {"SDC_KR_EXPORT_PROFILE": "fast"},
+        {"SDC_KR_EXPORT_JOBS": "0"},
+        {"SDC_KR_EXPORT_JOBS": "3"},
+        {"SDC_KR_EXPORT_JOBS": "two"},
+    ],
+)
+def test_wrapper_rejects_invalid_profile_and_jobs_env(tmp_path: Path, env: dict[str, str]) -> None:
+    result, capture, _ = _run_wrapper(tmp_path, ["--snapshot-date", "2026-09-30"], env)
+    assert result.returncode == 2
+    assert not capture.exists()
+
+
+def test_wrapper_still_rejects_profile_on_the_command_line(tmp_path: Path) -> None:
+    result, capture, _ = _run_wrapper(tmp_path, ["--profile", "nightly"])
+    assert result.returncode == 2
+    assert not capture.exists()
+
+
 def test_wrapper_defaults_snapshot_date_and_omits_dry_run(tmp_path: Path) -> None:
     result, capture, _ = _run_wrapper(tmp_path, [])
     assert result.returncode == 0, result.stderr
@@ -285,6 +327,94 @@ def test_direct_db_requires_remote_route(tmp_path: Path) -> None:
         tmp_path, ["--route", "local", "--direct-db"], {"DB_HOST": "db", "DB_PASSWORD": "x"}
     )
     assert result.returncode == 2
+
+
+def _run_export_all_profile(tmp_path: Path, extra: list[str], env: dict[str, str] | None = None):
+    environment = {
+        **os.environ,
+        "SDC_APP_DIR": str(COLLECTOR_ROOT),
+        "SDC_RAW_PARQUET_BIN": str(FAKE_EXPORTER),
+        "SDC_RAW_PARQUET_OUTPUT_ROOT": str(tmp_path / "raw_postgres"),
+        "STOCK_DATA_ROOT": str(tmp_path),
+        "FAKE_EXPORTER_CONFIG_CAPTURE": str(tmp_path / "configs.txt"),
+        "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+        **(env or {}),
+    }
+    return subprocess.run(
+        [
+            str(EXPORT_ALL),
+            "--no-build",
+            "--route",
+            "local",
+            "--snapshot-date",
+            "2026-09-30",
+            *extra,
+        ],
+        env=environment,
+        text=True,
+        capture_output=True,
+        timeout=120,
+    )
+
+
+def _marker(tmp_path: Path) -> dict:
+    import json
+
+    path = (
+        tmp_path
+        / "raw_postgres/snapshot_date=2026-09-30/source=local_mydb/_manifests/_SUCCESS.json"
+    )
+    return json.loads(path.read_text())
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq 없음: 운영 이미지는 jq 를 설치한다")
+def test_export_all_default_is_full_profile_and_recorded(tmp_path: Path) -> None:
+    result = _run_export_all_profile(tmp_path, [])
+    assert result.returncode == 0, result.stderr + result.stdout
+    configs = set((tmp_path / "configs.txt").read_text().split())
+    assert configs == {"tools/raw-parquet-exporter/config/export_tables.toml"}
+    assert _marker(tmp_path)["profile"] == "full"
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq 없음: 운영 이미지는 jq 를 설치한다")
+def test_export_all_nightly_profile_selects_config_and_marker(tmp_path: Path) -> None:
+    result = _run_export_all_profile(tmp_path, ["--profile", "nightly"])
+    assert result.returncode == 0, result.stderr + result.stdout
+    configs = set((tmp_path / "configs.txt").read_text().split())
+    assert configs == {"tools/raw-parquet-exporter/config/export_tables_nightly.toml"}
+    marker = _marker(tmp_path)
+    assert marker["profile"] == "nightly"
+    assert marker["tables"]
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq 없음: 운영 이미지는 jq 를 설치한다")
+def test_export_all_profile_env_and_mixed_rerun_is_refused(tmp_path: Path) -> None:
+    ok = _run_export_all_profile(tmp_path, [], {"SDC_RAW_PARQUET_PROFILE": "nightly"})
+    assert ok.returncode == 0, ok.stderr + ok.stdout
+    assert _marker(tmp_path)["profile"] == "nightly"
+    # 같은 snapshot을 다른 profile로 이어 돌리면 옛 컬럼의 표를 건너뛰게 되므로 거부한다.
+    mixed = _run_export_all_profile(tmp_path, ["--profile", "full"])
+    assert mixed.returncode == 2
+    assert "profile" in mixed.stderr
+    forced = _run_export_all_profile(tmp_path, ["--profile", "full", "--force"])
+    assert forced.returncode == 0, forced.stderr + forced.stdout
+    assert _marker(tmp_path)["profile"] == "full"
+
+
+def test_export_all_rejects_unknown_profile_and_custom_config_mix(tmp_path: Path) -> None:
+    bad = _run_export_all_profile(tmp_path, ["--profile", "fast", "--dry-run"])
+    assert bad.returncode == 2
+    custom = _run_export_all_profile(
+        tmp_path,
+        ["--profile", "nightly", "--dry-run"],
+        {"SDC_RAW_PARQUET_CONFIG": "tools/raw-parquet-exporter/config/export_tables.toml"},
+    )
+    assert custom.returncode == 2
+
+
+def test_dockerfile_ships_both_profile_configs() -> None:
+    text = DOCKERFILE.read_text()
+    assert "config/export_tables_nightly.toml" in text
 
 
 def test_dockerfile_builds_exporter_locked_and_ships_binary() -> None:

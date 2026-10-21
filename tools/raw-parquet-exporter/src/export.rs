@@ -2803,6 +2803,7 @@ mod tests {
             output_partitions: Vec::new(),
             order_by: vec!["as_of_date".to_string(), "snapshot_id".to_string()],
             jsonb_columns: Vec::new(),
+            columns: None,
         };
         let columns = vec![
             ColumnInfo {
@@ -2851,6 +2852,7 @@ mod tests {
             output_partitions: vec!["snapshot_date(as_of_date)".to_string()],
             order_by: Vec::new(),
             jsonb_columns: Vec::new(),
+            columns: None,
         };
         let columns = vec![ColumnInfo {
             table_name: table.name.clone(),
@@ -2884,6 +2886,7 @@ mod tests {
                 "ticker".to_string(),
             ],
             jsonb_columns: Vec::new(),
+            columns: None,
         };
         let columns = vec![
             test_column(
@@ -2953,5 +2956,75 @@ mod tests {
         .unwrap();
 
         assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn projected_select_lists_only_projected_columns() {
+        fn col(name: &str, ordinal: i32, udt: &str) -> ColumnInfo {
+            ColumnInfo {
+                table_name: "krx_security_flow_raw".to_string(),
+                column_name: name.to_string(),
+                ordinal_position: ordinal,
+                is_nullable: true,
+                data_type: udt.to_string(),
+                udt_name: udt.to_string(),
+                column_default: None,
+                numeric_precision: None,
+                numeric_scale: None,
+                datetime_precision: None,
+            }
+        }
+        let table = TableConfig {
+            name: "krx_security_flow_raw".to_string(),
+            priority: crate::config::Priority::P0,
+            extract_strategy: ExtractStrategy::DateMonth,
+            extract_key: None,
+            date_column: Some("trade_date".to_string()),
+            chunk_rows: None,
+            output_partitions: vec!["year(trade_date)".to_string()],
+            order_by: vec!["trade_date".to_string(), "ticker".to_string()],
+            jsonb_columns: vec!["raw_payload".to_string()],
+            columns: Some(vec![
+                "trade_date".to_string(),
+                "ticker".to_string(),
+                "value".to_string(),
+            ]),
+        };
+        let all = vec![
+            col("raw_id", 1, "int8"),
+            col("trade_date", 2, "date"),
+            col("ticker", 3, "text"),
+            col("value", 4, "text"),
+            col("raw_payload", 5, "jsonb"),
+        ];
+        let projected = crate::schema::project_columns(&table, &all).unwrap();
+        let sql = build_date_select_sql(
+            "public",
+            &table,
+            &projected,
+            "trade_date",
+            NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        )
+        .unwrap();
+        assert!(
+            sql.contains("\"trade_date\"")
+                && sql.contains("\"ticker\"")
+                && sql.contains("\"value\"")
+        );
+        assert!(
+            !sql.contains("raw_payload") && !sql.contains("raw_id"),
+            "{sql}"
+        );
+        let full = build_date_select_sql(
+            "public",
+            &table,
+            &all,
+            "trade_date",
+            NaiveDate::from_ymd_opt(2026, 10, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2026, 11, 1).unwrap(),
+        )
+        .unwrap();
+        assert!(full.contains("raw_payload"));
     }
 }

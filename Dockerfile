@@ -61,10 +61,11 @@ RUN uv sync --frozen --no-dev
 
 COPY src ./src
 COPY sql ./sql
-# KR raw export: 래퍼 스크립트와 20개 표 설정만 넣는다 (Rust 소스·target 은 안 넣는다).
+# KR raw export: 래퍼 스크립트와 20개 표 설정(full·nightly 두 profile)만 넣는다 (Rust 소스·target 은 안 넣는다).
 # 스크립트는 python3·jq·bash 를 쓴다 (jq 는 위에서 설치).
 COPY bin/raw-parquet-export-all.sh ./bin/raw-parquet-export-all.sh
 COPY tools/raw-parquet-exporter/config/export_tables.toml ./tools/raw-parquet-exporter/config/export_tables.toml
+COPY tools/raw-parquet-exporter/config/export_tables_nightly.toml ./tools/raw-parquet-exporter/config/export_tables_nightly.toml
 
 RUN uv sync --frozen --no-dev
 

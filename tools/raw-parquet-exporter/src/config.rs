@@ -127,6 +127,12 @@ pub struct TableConfig {
     pub order_by: Vec<String>,
     #[serde(default)]
     pub jsonb_columns: Vec<String>,
+    /// Opt-in column projection. `None` exports every column of the table.
+    /// When set, only these columns are selected, written and hashed into the
+    /// manifest schema. Columns the extraction needs (key, date, partitions,
+    /// order_by) must be listed. Used by the nightly serving profile.
+    #[serde(default)]
+    pub columns: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -279,6 +285,7 @@ impl ExportConfig {
             for column in &table.jsonb_columns {
                 validate_simple_identifier(column)?;
             }
+            validate_column_projection(table)?;
         }
 
         Ok(())
@@ -321,6 +328,85 @@ impl ExportConfig {
 
         Ok(selected)
     }
+}
+
+/// Source column an `output_partitions` entry reads: `bsns_year` or `year(trade_date)`.
+fn partition_source_column(partition: &str) -> &str {
+    match (partition.find('('), partition.ends_with(')')) {
+        (Some(open), true) => &partition[open + 1..partition.len() - 1],
+        _ => partition,
+    }
+}
+
+/// Columns that must stay in a projection, because chunking, partitioning or
+/// ordering reads them. `raw_id` is always needed by `raw_id_range` exports.
+pub fn required_projection_columns(table: &TableConfig) -> Vec<String> {
+    let mut required: Vec<String> = Vec::new();
+    let mut push = |name: &str| {
+        if !required.iter().any(|existing| existing == name) {
+            required.push(name.to_string());
+        }
+    };
+    if table.extract_strategy == ExtractStrategy::RawIdRange {
+        push("raw_id");
+    }
+    if table.extract_strategy == ExtractStrategy::RawIdRange {
+        if let Some(key) = table.extract_key.as_deref() {
+            push(key);
+        }
+    }
+    if table.extract_strategy == ExtractStrategy::DateMonth {
+        if let Some(column) = table.date_column.as_deref() {
+            push(column);
+        }
+    }
+    for partition in &table.output_partitions {
+        push(partition_source_column(partition));
+    }
+    for column in &table.order_by {
+        push(column);
+    }
+    required
+}
+
+fn validate_column_projection(table: &TableConfig) -> Result<()> {
+    let Some(columns) = table.columns.as_ref() else {
+        return Ok(());
+    };
+    if columns.is_empty() {
+        return Err(ExporterError::InvalidConfig(format!(
+            "{} columns must not be empty (omit it to export every column)",
+            table.name
+        )));
+    }
+    if matches!(
+        table.extract_strategy,
+        ExtractStrategy::SnapshotItems | ExtractStrategy::EmptyTable
+    ) {
+        return Err(ExporterError::InvalidConfig(format!(
+            "{} uses {} which does not support a columns projection",
+            table.name, table.extract_strategy
+        )));
+    }
+    let mut seen = HashSet::new();
+    for column in columns {
+        validate_simple_identifier(column)?;
+        if !seen.insert(column.as_str()) {
+            return Err(ExporterError::InvalidConfig(format!(
+                "{} columns lists `{column}` twice",
+                table.name
+            )));
+        }
+    }
+    for required in required_projection_columns(table) {
+        if !seen.contains(required.as_str()) {
+            return Err(ExporterError::InvalidConfig(format!(
+                "{} columns projection drops `{required}`, which chunking/partitioning/order_by needs",
+                table.name
+            )));
+        }
+    }
+    Ok(())
 }
 
 pub fn validate_simple_identifier(identifier: &str) -> Result<()> {
@@ -409,6 +495,102 @@ mod tests {
         let parsed: ExportConfig = toml::from_str(config).unwrap();
 
         assert!(parsed.validate().is_err());
+    }
+
+    fn parse_table(extra: &str, strategy: &str) -> ExportConfig {
+        let config = format!(
+            r#"
+            [[tables]]
+            name = "t"
+            priority = "P0"
+            extract_strategy = "{strategy}"
+            extract_key = "raw_id"
+            date_column = "trade_date"
+            output_partitions = ["year(trade_date)", "month(trade_date)"]
+            order_by = ["trade_date", "ticker"]
+            jsonb_columns = ["raw_payload"]
+            {extra}
+        "#
+        );
+        toml::from_str(&config).unwrap()
+    }
+
+    #[test]
+    fn columns_projection_is_optional() {
+        let parsed = parse_table("", "date_month");
+        assert!(parsed.tables[0].columns.is_none());
+        parsed.validate().unwrap();
+    }
+
+    #[test]
+    fn columns_projection_may_exclude_a_jsonb_column() {
+        let parsed = parse_table(
+            r#"columns = ["trade_date", "ticker", "value"]"#,
+            "date_month",
+        );
+        parsed.validate().unwrap();
+    }
+
+    #[test]
+    fn columns_projection_must_keep_partition_and_order_columns() {
+        let parsed = parse_table(r#"columns = ["trade_date", "value"]"#, "date_month");
+        let err = parsed.validate().unwrap_err().to_string();
+        assert!(err.contains("ticker"), "{err}");
+        let parsed = parse_table(r#"columns = ["ticker", "value"]"#, "date_month");
+        let err = parsed.validate().unwrap_err().to_string();
+        assert!(err.contains("trade_date"), "{err}");
+    }
+
+    #[test]
+    fn columns_projection_for_raw_id_range_must_keep_raw_id() {
+        let parsed = parse_table(r#"columns = ["trade_date", "ticker"]"#, "raw_id_range");
+        let err = parsed.validate().unwrap_err().to_string();
+        assert!(err.contains("raw_id"), "{err}");
+        let ok = parse_table(
+            r#"columns = ["raw_id", "trade_date", "ticker"]"#,
+            "raw_id_range",
+        );
+        ok.validate().unwrap();
+    }
+
+    #[test]
+    fn columns_projection_rejects_empty_duplicate_and_bad_identifiers() {
+        assert!(parse_table("columns = []", "date_month")
+            .validate()
+            .is_err());
+        assert!(parse_table(
+            r#"columns = ["trade_date", "ticker", "ticker"]"#,
+            "date_month"
+        )
+        .validate()
+        .is_err());
+        assert!(parse_table(
+            r#"columns = ["trade_date", "ticker", "bad-col"]"#,
+            "date_month"
+        )
+        .validate()
+        .is_err());
+    }
+
+    #[test]
+    fn shipped_full_and_nightly_profiles_validate_and_share_the_table_set() {
+        let full: ExportConfig =
+            toml::from_str(include_str!("../config/export_tables.toml")).unwrap();
+        let nightly: ExportConfig =
+            toml::from_str(include_str!("../config/export_tables_nightly.toml")).unwrap();
+        full.validate().unwrap();
+        nightly.validate().unwrap();
+        assert_eq!(full.tables.len(), 20);
+        let names = |c: &ExportConfig| c.tables.iter().map(|t| t.name.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&full), names(&nightly));
+        assert!(full.tables.iter().all(|t| t.columns.is_none()));
+        let projected: Vec<_> = nightly
+            .tables
+            .iter()
+            .filter(|t| t.columns.is_some())
+            .map(|t| t.name.as_str())
+            .collect();
+        assert_eq!(projected, ["dart_xbrl_fact_raw", "krx_security_flow_raw"]);
     }
 
     #[test]
