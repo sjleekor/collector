@@ -431,3 +431,32 @@ def test_sync_dart_financial_statements_persists_and_skips_no_data() -> None:
     assert provider.calls == 1
     state = storage.slice_states[(Source.OPENDART, "fnlttSinglAcntAll", "00126380:2025:11011:OFS")]
     assert state.status.value == "no_data"
+
+
+def test_financials_ledger_spreads_no_data_ttl(monkeypatch) -> None:
+    # The 04:00 job must not let one bulk run's no-data verdicts expire as a
+    # single cohort. A refactor that drops the argument would bring that back.
+    from collector.kr.service import sync_dart_financials as module
+
+    seen: list[dict[str, object]] = []
+
+    class _Spy(module.SliceLedger):
+        def __init__(self, *args, **kwargs) -> None:
+            seen.append(kwargs)
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(module, "SliceLedger", _Spy)
+
+    sync_dart_financial_statements(
+        provider=MockFinancialProvider(),
+        storage=MockFinancialStorage(),
+        bsns_years=[2025],
+        reprt_codes=["11011"],
+        fs_divs=["OFS"],
+        tickers=["005930"],
+        rate_limit_seconds=0.0,
+    )
+
+    assert module.NO_DATA_TTL_SPREAD_DAYS == 7
+    assert len(seen) == 1
+    assert seen[0]["no_data_ttl_spread_days"] == 7

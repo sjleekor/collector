@@ -31,6 +31,11 @@ from collector.kr.util.time import now_kst
 logger = logging.getLogger(__name__)
 
 LEDGER_ENDPOINT = "fnlttSinglAcntAll"
+#: The first full run wrote thousands of ``no_data`` verdicts on one day, which
+#: would all expire together every ``no_data_ttl_days`` and turn that day's run
+#: into a full re-ask (911 s instead of ~10 s on 2026-10-23). Spreading the TTL
+#: over this many days re-asks about 1/N of them per day.
+NO_DATA_TTL_SPREAD_DAYS = 7
 LEDGER_FLUSH_EVERY = 200
 
 
@@ -105,6 +110,7 @@ def sync_dart_financial_statements(
         source=Source.OPENDART,
         endpoint=LEDGER_ENDPOINT,
         no_data_ttl_days=no_data_ttl_days,
+        no_data_ttl_spread_days=NO_DATA_TTL_SPREAD_DAYS,
     )
     ledger_pending: set[str] = set()
     slices_skipped_no_data = 0
