@@ -169,9 +169,10 @@ def test_briefing_macro_context_fred_series_are_seeded_but_not_model_inputs() ->
         assert series.active, series_id
         assert "2026-10-31" in series.notes, series_id
 
-    # Weekly-published sources get a wider stale window, like commodity_wti_fred.
-    assert series_by_id["commodity_brent_fred"].max_stale_business_days == 10
-    assert series_by_id["fx_usd_broad"].max_stale_business_days == 12
+    # Weekly-published sources get a wider stale window, set from FRED staleness
+    # measured 2024-03~2026-10 (max 13 and 10 calendar days) plus margin.
+    assert series_by_id["commodity_brent_fred"].max_stale_business_days == 15
+    assert series_by_id["fx_usd_broad"].max_stale_business_days == 14
     for series_id in ("rate_us3m", "spread_us_baa10y", "rate_us10y_real"):
         assert series_by_id[series_id].max_stale_business_days == DAILY_MAX_STALE_BUSINESS_DAYS
 

@@ -764,12 +764,14 @@ def default_common_feature_series() -> list[CommonFeatureSeries]:
             availability_policy="same_krx_session_morning",
             source_timezone="America/New_York",
             history_start_date=date(2006, 1, 2),
-            max_stale_business_days=12,
+            max_stale_business_days=14,
             default_transform="level",
             notes=(
                 "FRED official daily series added 2026-10-31 for the briefing "
                 "macro-context section (리포트 거시 섹션용 추가, 모델 피쳐 아님). "
-                "Not referenced by default_common_feature_catalog()."
+                "Not referenced by default_common_feature_catalog(). "
+                "Stale budget 14: FRED staleness measured 2024-03~2026-10 was "
+                "max 10 calendar days (weekly H.10 release)."
             ),
         ),
         CommonFeatureSeries(
@@ -787,12 +789,15 @@ def default_common_feature_series() -> list[CommonFeatureSeries]:
             availability_policy="same_krx_session_morning",
             source_timezone="America/New_York",
             history_start_date=date(1987, 5, 20),
-            max_stale_business_days=10,
+            max_stale_business_days=15,
             default_transform="level",
             notes=(
                 "FRED official daily series added 2026-10-31 for the briefing "
                 "macro-context section (리포트 거시 섹션용 추가, 모델 피쳐 아님). "
-                "Not referenced by default_common_feature_catalog()."
+                "Not referenced by default_common_feature_catalog(). "
+                "Stale budget 15: FRED staleness measured 2024-03~2026-10 was "
+                "max 13 calendar days (EIA weekly release); modeler gate counts "
+                "calendar days."
             ),
         ),
         CommonFeatureSeries(
