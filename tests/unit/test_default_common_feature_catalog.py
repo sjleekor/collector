@@ -145,6 +145,45 @@ def test_default_common_feature_series_declares_stale_limits() -> None:
     assert series_by_id["macro_m2"].max_stale_business_days == 90
 
 
+def test_briefing_macro_context_fred_series_are_seeded_but_not_model_inputs() -> None:
+    series_by_id = {item.series_id: item for item in default_common_feature_series()}
+    expected = {
+        "rate_us3m": ("DGS3MO", "rate", date(1981, 9, 1)),
+        "spread_us_baa10y": ("BAA10Y", "spread", date(1986, 1, 2)),
+        "fx_usd_broad": ("DTWEXBGS", "fx", date(2006, 1, 2)),
+        "commodity_brent_fred": ("DCOILBRENTEU", "commodity", date(1987, 5, 20)),
+        "rate_us10y_real": ("DFII10", "rate", date(2003, 1, 2)),
+    }
+    for series_id, (fred_key, category, history_start) in expected.items():
+        series = series_by_id[series_id]
+        assert series.source == Source.FRED, series_id
+        assert series.source_series_key == fred_key, series_id
+        assert series.endpoint_params == {"series_id": fred_key}, series_id
+        assert series.category == category, series_id
+        assert series.frequency == "D", series_id
+        assert series.country == "US", series_id
+        assert series.availability_policy == "same_krx_session_morning", series_id
+        assert series.source_timezone == "America/New_York", series_id
+        assert series.history_start_date == history_start, series_id
+        assert series.default_transform == "level", series_id
+        assert series.active, series_id
+        assert "2026-10-31" in series.notes, series_id
+
+    # Weekly-published sources get a wider stale window, like commodity_wti_fred.
+    assert series_by_id["commodity_brent_fred"].max_stale_business_days == 10
+    assert series_by_id["fx_usd_broad"].max_stale_business_days == 12
+    for series_id in ("rate_us3m", "spread_us_baa10y", "rate_us10y_real"):
+        assert series_by_id[series_id].max_stale_business_days == DAILY_MAX_STALE_BUSINESS_DAYS
+
+    # Report-only series: no model-facing catalog feature may read them.
+    model_inputs = {
+        series_id
+        for feature in default_common_feature_catalog()
+        for series_id in feature.input_series_ids
+    }
+    assert model_inputs.isdisjoint(expected)
+
+
 def test_default_common_feature_catalog_contains_phase1_mvp_features() -> None:
     feature_codes = {item.feature_code for item in default_common_feature_catalog()}
 
