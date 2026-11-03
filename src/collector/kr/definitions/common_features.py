@@ -704,6 +704,126 @@ def default_common_feature_series() -> list[CommonFeatureSeries]:
             ),
         ),
         CommonFeatureSeries(
+            series_id="rate_us3m",
+            source=Source.FRED,
+            source_series_key="DGS3MO",
+            category="rate",
+            frequency="D",
+            name_kr="미국 국채 3개월 수익률",
+            name_en="Market Yield on U.S. Treasury Securities at 3-Month Constant Maturity",
+            unit="pct",
+            country="US",
+            market="RATE",
+            endpoint_params={"series_id": "DGS3MO"},
+            availability_policy="same_krx_session_morning",
+            source_timezone="America/New_York",
+            history_start_date=date(1981, 9, 1),
+            max_stale_business_days=DAILY_MAX_STALE_BUSINESS_DAYS,
+            default_transform="level",
+            notes=(
+                "FRED official daily series added 2026-10-31 for the briefing "
+                "macro-context section (리포트 거시 섹션용 추가, 모델 피쳐 아님). "
+                "Not referenced by default_common_feature_catalog()."
+            ),
+        ),
+        CommonFeatureSeries(
+            series_id="spread_us_baa10y",
+            source=Source.FRED,
+            source_series_key="BAA10Y",
+            category="spread",
+            frequency="D",
+            name_kr="미국 Baa 회사채 - 10년물 스프레드",
+            name_en="Moody's Baa Corporate Bond Yield Relative to 10-Year Treasury Yield",
+            unit="pct",
+            country="US",
+            market="RATE",
+            endpoint_params={"series_id": "BAA10Y"},
+            availability_policy="same_krx_session_morning",
+            source_timezone="America/New_York",
+            history_start_date=date(1986, 1, 2),
+            max_stale_business_days=DAILY_MAX_STALE_BUSINESS_DAYS,
+            default_transform="level",
+            notes=(
+                "FRED official daily series added 2026-10-31 for the briefing "
+                "macro-context section (리포트 거시 섹션용 추가, 모델 피쳐 아님). "
+                "Not referenced by default_common_feature_catalog()."
+            ),
+        ),
+        CommonFeatureSeries(
+            series_id="fx_usd_broad",
+            source=Source.FRED,
+            source_series_key="DTWEXBGS",
+            category="fx",
+            frequency="D",
+            name_kr="미 달러 지수(무역가중, broad)",
+            name_en="Nominal Broad U.S. Dollar Index",
+            unit="index",
+            country="US",
+            market="FX",
+            endpoint_params={"series_id": "DTWEXBGS"},
+            availability_policy="same_krx_session_morning",
+            source_timezone="America/New_York",
+            history_start_date=date(2006, 1, 2),
+            max_stale_business_days=14,
+            default_transform="level",
+            notes=(
+                "FRED official daily series added 2026-10-31 for the briefing "
+                "macro-context section (리포트 거시 섹션용 추가, 모델 피쳐 아님). "
+                "Not referenced by default_common_feature_catalog(). "
+                "Stale budget 14: FRED staleness measured 2024-03~2026-10 was "
+                "max 10 calendar days (weekly H.10 release)."
+            ),
+        ),
+        CommonFeatureSeries(
+            series_id="commodity_brent_fred",
+            source=Source.FRED,
+            source_series_key="DCOILBRENTEU",
+            category="commodity",
+            frequency="D",
+            name_kr="브렌트유 현물",
+            name_en="Crude Oil Prices: Brent - Europe",
+            unit="USD/bbl",
+            country="US",
+            market="COMMODITY",
+            endpoint_params={"series_id": "DCOILBRENTEU"},
+            availability_policy="same_krx_session_morning",
+            source_timezone="America/New_York",
+            history_start_date=date(1987, 5, 20),
+            max_stale_business_days=15,
+            default_transform="level",
+            notes=(
+                "FRED official daily series added 2026-10-31 for the briefing "
+                "macro-context section (리포트 거시 섹션용 추가, 모델 피쳐 아님). "
+                "Not referenced by default_common_feature_catalog(). "
+                "Stale budget 15: FRED staleness measured 2024-03~2026-10 was "
+                "max 13 calendar days (EIA weekly release); modeler gate counts "
+                "calendar days."
+            ),
+        ),
+        CommonFeatureSeries(
+            series_id="rate_us10y_real",
+            source=Source.FRED,
+            source_series_key="DFII10",
+            category="rate",
+            frequency="D",
+            name_kr="미국 10년 물가연동국채 실질금리",
+            name_en="10-Year Treasury Inflation-Indexed Security, Constant Maturity (real yield)",
+            unit="pct",
+            country="US",
+            market="RATE",
+            endpoint_params={"series_id": "DFII10"},
+            availability_policy="same_krx_session_morning",
+            source_timezone="America/New_York",
+            history_start_date=date(2003, 1, 2),
+            max_stale_business_days=DAILY_MAX_STALE_BUSINESS_DAYS,
+            default_transform="level",
+            notes=(
+                "FRED official daily series added 2026-10-31 for the briefing "
+                "macro-context section (리포트 거시 섹션용 추가, 모델 피쳐 아님). "
+                "Not referenced by default_common_feature_catalog()."
+            ),
+        ),
+        CommonFeatureSeries(
             series_id="rate_kr_gov3y",
             source=Source.ECOS,
             source_series_key="817Y002",
