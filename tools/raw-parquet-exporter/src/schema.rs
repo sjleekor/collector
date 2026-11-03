@@ -1,3 +1,6 @@
+use std::collections::{HashMap, HashSet};
+
+use crate::config::{required_projection_columns, TableConfig};
 use crate::db::ColumnInfo;
 use crate::error::{ExporterError, Result};
 use crate::manifest::{ManifestColumn, ManifestSchema};
@@ -31,6 +34,58 @@ pub fn arrow_type_for_pg(column: &ColumnInfo) -> String {
         "jsonb" | "uuid" | "text" | "varchar" | "bpchar" => "LargeUtf8".to_string(),
         _ => "LargeUtf8".to_string(),
     }
+}
+
+/// Keep only the columns the table's `columns` projection names, in database
+/// order (ordinal positions stay as in the source, so the manifest schema hash
+/// of a projected table is stable). A table without a projection is returned
+/// unchanged. Unknown projected columns and dropped required columns are errors.
+pub fn project_columns(table: &TableConfig, columns: &[ColumnInfo]) -> Result<Vec<ColumnInfo>> {
+    let Some(wanted) = table.columns.as_ref() else {
+        return Ok(columns.to_vec());
+    };
+    let present: HashSet<&str> = columns.iter().map(|c| c.column_name.as_str()).collect();
+    let unknown: Vec<&str> = wanted
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !present.contains(name))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(ExporterError::InvalidConfig(format!(
+            "{} columns projection names unknown column(s): {}",
+            table.name,
+            unknown.join(", ")
+        )));
+    }
+    let wanted: HashSet<&str> = wanted.iter().map(String::as_str).collect();
+    let projected: Vec<ColumnInfo> = columns
+        .iter()
+        .filter(|c| wanted.contains(c.column_name.as_str()))
+        .cloned()
+        .collect();
+    for required in required_projection_columns(table) {
+        if !projected.iter().any(|c| c.column_name == required) {
+            return Err(ExporterError::InvalidConfig(format!(
+                "{} columns projection drops `{required}`, which chunking/partitioning/order_by needs",
+                table.name
+            )));
+        }
+    }
+    Ok(projected)
+}
+
+/// Apply every table's projection to the introspected columns, in place.
+pub fn project_columns_by_table(
+    tables: &[TableConfig],
+    columns_by_table: &mut HashMap<String, Vec<ColumnInfo>>,
+) -> Result<()> {
+    for table in tables {
+        if let Some(columns) = columns_by_table.get(&table.name) {
+            let projected = project_columns(table, columns)?;
+            columns_by_table.insert(table.name.clone(), projected);
+        }
+    }
+    Ok(())
 }
 
 pub fn build_manifest_schema(columns: &[ColumnInfo]) -> Result<ManifestSchema> {
@@ -124,5 +179,86 @@ mod tests {
         assert_eq!(left.hash.len(), 64);
         assert_eq!(left.hash, right.hash);
         assert_eq!(left.columns[1].arrow_type, "LargeUtf8");
+    }
+
+    fn named(name: &str, ordinal: i32, udt: &str) -> ColumnInfo {
+        ColumnInfo {
+            column_name: name.to_string(),
+            ordinal_position: ordinal,
+            ..column(udt, udt)
+        }
+    }
+
+    fn flow_table(columns: Option<&[&str]>) -> TableConfig {
+        TableConfig {
+            name: "flow".to_string(),
+            priority: crate::config::Priority::P0,
+            extract_strategy: crate::config::ExtractStrategy::DateMonth,
+            extract_key: None,
+            date_column: Some("trade_date".to_string()),
+            chunk_rows: None,
+            output_partitions: vec!["year(trade_date)".to_string()],
+            order_by: vec!["trade_date".to_string(), "ticker".to_string()],
+            jsonb_columns: vec!["raw_payload".to_string()],
+            columns: columns.map(|c| c.iter().map(|s| s.to_string()).collect()),
+        }
+    }
+
+    fn flow_columns() -> Vec<ColumnInfo> {
+        vec![
+            named("raw_id", 1, "int8"),
+            named("trade_date", 2, "date"),
+            named("ticker", 3, "text"),
+            named("value", 4, "text"),
+            named("raw_payload", 5, "jsonb"),
+        ]
+    }
+
+    #[test]
+    fn projection_keeps_database_order_and_ordinals() {
+        let table = flow_table(Some(&["value", "ticker", "trade_date"]));
+        let projected = project_columns(&table, &flow_columns()).unwrap();
+        let names: Vec<_> = projected.iter().map(|c| c.column_name.as_str()).collect();
+        assert_eq!(names, ["trade_date", "ticker", "value"]);
+        assert_eq!(projected[0].ordinal_position, 2);
+    }
+
+    #[test]
+    fn projection_changes_schema_hash_but_is_stable() {
+        let all = flow_columns();
+        let table = flow_table(Some(&["trade_date", "ticker", "value"]));
+        let a = project_columns(&table, &all).unwrap();
+        let b = project_columns(&table, &all).unwrap();
+        let full = build_manifest_schema(&all).unwrap();
+        assert_eq!(
+            build_manifest_schema(&a).unwrap().hash,
+            build_manifest_schema(&b).unwrap().hash
+        );
+        assert_ne!(build_manifest_schema(&a).unwrap().hash, full.hash);
+        assert_eq!(build_manifest_schema(&a).unwrap().columns.len(), 3);
+    }
+
+    #[test]
+    fn no_projection_returns_every_column() {
+        let projected = project_columns(&flow_table(None), &flow_columns()).unwrap();
+        assert_eq!(projected.len(), 5);
+    }
+
+    #[test]
+    fn projection_rejects_unknown_column() {
+        let table = flow_table(Some(&["trade_date", "ticker", "nope"]));
+        let err = project_columns(&table, &flow_columns())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("nope"), "{err}");
+    }
+
+    #[test]
+    fn projection_rejects_dropped_required_column() {
+        let table = flow_table(Some(&["trade_date", "value"]));
+        let err = project_columns(&table, &flow_columns())
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("ticker"), "{err}");
     }
 }

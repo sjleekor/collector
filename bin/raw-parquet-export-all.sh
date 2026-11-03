@@ -43,6 +43,17 @@ Options:
                                name and _SUCCESS.json route stay remote/sj2_remote, so the
                                modeler contract does not change. Refuses DB_HOST unset or
                                localhost, so a Mac cannot label its local DB as sj2_remote.
+  --profile full|nightly       Which table config to export with (default: full).
+                               full    -> config/export_tables.toml (every column).
+                               nightly -> config/export_tables_nightly.toml: same 20 tables,
+                                          but dart_xbrl_fact_raw and krx_security_flow_raw
+                                          keep only the columns the modeler serving path
+                                          reads (no raw_payload etc.). For the daily
+                                          briefing input; research exports stay full.
+                               The profile is recorded in _SUCCESS.json ("profile") and in
+                               _manifests/export_profile. Re-running a snapshot with another
+                               profile is refused unless --force is given (tables already
+                               exported would otherwise be skipped with the old columns).
   --consistent-snapshot        Opt-in. Open one PostgreSQL REPEATABLE READ READ ONLY
                                snapshot (exporter `snapshot-hold`, kept open until all
                                tables finish) and make every table read it, so the whole
@@ -75,7 +86,11 @@ Environment overrides:
   SDC_RAW_PARQUET_DRY_RUN=1           Same as --dry-run.
   SDC_RAW_PARQUET_BATCH_ROWS          Default: 65536.
   SDC_RAW_PARQUET_MAX_ROWS_PER_FILE   Default: 5000000.
-  SDC_RAW_PARQUET_CONFIG              Default: tools/raw-parquet-exporter/config/export_tables.toml.
+  SDC_RAW_PARQUET_PROFILE             Same as --profile.
+  SDC_RAW_PARQUET_CONFIG              Default: tools/raw-parquet-exporter/config/export_tables.toml
+                                       (export_tables_nightly.toml for --profile nightly). A custom
+                                       value cannot be combined with --profile nightly; the marker
+                                       then says "profile": "custom".
   SDC_RAW_PARQUET_RUNTIME             Escape hatch: use this runtime TOML verbatim instead of
                                        generating one from --route. Its [source].name and
                                        [output].root must match the route-derived values or the
@@ -113,7 +128,8 @@ validate_samples="${SDC_RAW_PARQUET_VALIDATE_SAMPLES:-0}"
 dry_run="${SDC_RAW_PARQUET_DRY_RUN:-0}"
 batch_rows="${SDC_RAW_PARQUET_BATCH_ROWS:-65536}"
 max_rows_per_file="${SDC_RAW_PARQUET_MAX_ROWS_PER_FILE:-5000000}"
-config_path="${SDC_RAW_PARQUET_CONFIG:-tools/raw-parquet-exporter/config/export_tables.toml}"
+profile="${SDC_RAW_PARQUET_PROFILE:-full}"
+custom_config_path="${SDC_RAW_PARQUET_CONFIG:-}"
 custom_runtime_path="${SDC_RAW_PARQUET_RUNTIME:-}"
 # --help must still work with no STOCK_DATA_ROOT set, so the guard is skipped
 # when -h/--help is anywhere in argv (the while-loop below exits before
@@ -167,6 +183,14 @@ while (($#)); do
       force_tables["$2"]=1
       shift 2
       ;;
+    --profile)
+      if (($# < 2)); then
+        printf 'Missing value for --profile\n' >&2
+        exit 2
+      fi
+      profile="$2"
+      shift 2
+      ;;
     --no-build)
       build_release=0
       shift
@@ -208,6 +232,23 @@ done
 if ! is_yyyy_mm_dd "$snapshot_date"; then
   printf 'Invalid snapshot date: %s\n' "$snapshot_date" >&2
   exit 2
+fi
+
+case "$profile" in
+  full) config_path="tools/raw-parquet-exporter/config/export_tables.toml" ;;
+  nightly) config_path="tools/raw-parquet-exporter/config/export_tables_nightly.toml" ;;
+  *)
+    printf 'Invalid --profile: %s (expected full or nightly)\n' "$profile" >&2
+    exit 2
+    ;;
+esac
+if [[ -n "$custom_config_path" ]]; then
+  if [[ "$profile" != "full" ]]; then
+    printf 'SDC_RAW_PARQUET_CONFIG cannot be combined with --profile %s\n' "$profile" >&2
+    exit 2
+  fi
+  config_path="$custom_config_path"
+  profile="custom"
 fi
 
 case "$route" in
@@ -708,7 +749,7 @@ trap 'on_signal 143' TERM
 trap 'on_signal 130' INT
 
 log "Raw Parquet full export starting in $app_dir"
-log "route=${route} direct_db=${direct_db} db_host=${DB_HOST:-} snapshot_date=${snapshot_date} source=${source_name} output_root=${output_root} jobs=${jobs}"
+log "route=${route} direct_db=${direct_db} db_host=${DB_HOST:-} snapshot_date=${snapshot_date} source=${source_name} output_root=${output_root} jobs=${jobs} profile=${profile}"
 log "runtime_path=${runtime_path}"
 
 if [[ "$consistent_snapshot" == "1" ]]; then
@@ -718,6 +759,20 @@ if [[ "$consistent_snapshot" == "1" ]]; then
     start_snapshot_holder
     common_export_args+=(--pg-snapshot "$pg_snapshot_id")
   fi
+fi
+
+# Tables that already hold a valid manifest are skipped on a rerun, so a snapshot must
+# not mix profiles. The first real run leaves the profile next to the manifests.
+if [[ "$dry_run" != "1" ]]; then
+  profile_marker="${output_root}/snapshot_date=${snapshot_date}/source=${source_name}/_manifests/export_profile"
+  if [[ -f "$profile_marker" && "$(cat "$profile_marker")" != "$profile" && "$force" != "1" ]]; then
+    printf 'Snapshot %s was started with profile "%s", not "%s".\n' \
+      "$snapshot_date" "$(cat "$profile_marker")" "$profile" >&2
+    printf 'Use another --snapshot-date, or --force to re-export every table.\n' >&2
+    exit 2
+  fi
+  mkdir -p "$(dirname "$profile_marker")"
+  printf '%s' "$profile" > "$profile_marker"
 fi
 
 started_at="$(TZ=Asia/Seoul date '+%Y-%m-%dT%H:%M:%S%z')"
@@ -764,13 +819,13 @@ write_success_marker() {
   success_path="${manifests_dir}/_SUCCESS.json"
   mkdir -p "$manifests_dir"
   python3 - "$success_path" "$route" "$jobs" "$started_at" "$finished_at" "$manifests_dir" \
-    "$pg_snapshot_id" "${all_tables[@]}" <<'PY'
+    "$pg_snapshot_id" "$profile" "${all_tables[@]}" <<'PY'
 import json
 import os
 import sys
 from datetime import datetime, timedelta
 
-success_path, route, jobs, started_at, finished_at, manifests_dir, pg_snapshot_id, *tables = (
+success_path, route, jobs, started_at, finished_at, manifests_dir, pg_snapshot_id, profile, *tables = (
     sys.argv[1:]
 )
 
@@ -816,6 +871,7 @@ payload = {
     "started_at": started_at,
     "finished_at": finished_at,
     "jobs": int(jobs),
+    "profile": profile,
     "collector_overlap": collector_overlap,
     "snapshot_policy": "read_committed_per_chunk",
 }

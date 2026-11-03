@@ -1,0 +1,206 @@
+# 야간 서빙(KR 일일 브리핑) 전용 profile. export_tables.toml 과 표 20개·청크·파티션이 같고,
+# 큰 두 표만 modeler 서빙이 읽는 컬럼으로 줄인다 (raw_payload·value_text 등 제외).
+# 연구용 전체 export 는 export_tables.toml 을 그대로 쓴다. 두 파일의 차이는 두 표의
+# `columns` 줄뿐이다 (tests/unit/test_export_tables_profiles.py 가 지킨다).
+#
+# 컬럼 근거 (2026-10-21, modeler 서빙 경로 전수 확인):
+#   dart_xbrl_fact_raw  — metric_vintages.py·metrics_normalize.py 가 읽는 14개 + raw_id(청크 키).
+#   krx_security_flow_raw — features/flow.py·kr_reference.py·quality.py 가 읽는 6개.
+# 서빙이 새 컬럼을 읽게 바꾸면 여기에도 넣는다.
+
+[defaults]
+compression = "zstd"
+row_group_rows = 131072
+target_file_bytes = 536870912
+db_read_connections = 2
+writer_workers = 4
+
+[[tables]]
+name = "dart_xbrl_fact_raw"
+priority = "P0"
+extract_strategy = "raw_id_range"
+extract_key = "raw_id"
+chunk_rows = 1000000
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["raw_id"]
+jsonb_columns = ["dimensions", "raw_payload"]
+columns = [
+  "raw_id", "corp_code", "ticker", "bsns_year", "reprt_code", "rcept_no",
+  "concept_id", "concept_name", "label_ko", "context_id", "dimensions",
+  "value_numeric", "instant_date", "period_start", "period_end",
+]
+
+[[tables]]
+name = "krx_security_flow_raw"
+priority = "P0"
+extract_strategy = "date_month"
+date_column = "trade_date"
+output_partitions = ["year(trade_date)", "month(trade_date)"]
+order_by = ["trade_date", "ticker", "market", "metric_code", "source"]
+jsonb_columns = ["raw_payload"]
+columns = ["trade_date", "ticker", "market", "metric_code", "value", "source"]
+
+[[tables]]
+name = "dart_financial_statement_raw"
+priority = "P0"
+extract_strategy = "raw_id_range"
+extract_key = "raw_id"
+chunk_rows = 1000000
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["raw_id"]
+jsonb_columns = ["raw_payload"]
+
+[[tables]]
+name = "dart_shareholder_return_raw"
+priority = "P0"
+extract_strategy = "raw_id_range"
+extract_key = "raw_id"
+chunk_rows = 1000000
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["raw_id"]
+jsonb_columns = ["raw_payload"]
+
+[[tables]]
+name = "daily_ohlcv"
+priority = "P0"
+extract_strategy = "date_month"
+date_column = "trade_date"
+output_partitions = ["year(trade_date)", "month(trade_date)"]
+order_by = ["trade_date", "ticker", "market"]
+
+[[tables]]
+name = "daily_market_cap"
+priority = "P0"
+extract_strategy = "date_month"
+date_column = "trade_date"
+output_partitions = ["year(trade_date)", "month(trade_date)"]
+order_by = ["trade_date", "ticker", "market"]
+
+# KRX Open API 지수 일별 (collector v0.15.13, 2026-09-30). PK (bas_dd, index_group, idx_nm)
+# date_month 전략은 exporter가 trade_date 전용이라(export.rs) full_table로 뺀다. 50만 행이라 한 번에 받는다.
+[[tables]]
+name = "krx_index_daily"
+priority = "P1"
+extract_strategy = "full_table"
+output_partitions = ["index_group"]
+order_by = ["bas_dd", "index_group", "idx_nm"]
+
+[[tables]]
+name = "dart_share_count_raw"
+priority = "P1"
+extract_strategy = "raw_id_range"
+extract_key = "raw_id"
+chunk_rows = 500000
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["raw_id"]
+jsonb_columns = ["raw_payload"]
+
+[[tables]]
+name = "dart_capital_change_raw"
+priority = "P1"
+extract_strategy = "raw_id_range"
+extract_key = "raw_id"
+chunk_rows = 500000
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["raw_id"]
+jsonb_columns = ["raw_payload"]
+
+[[tables]]
+name = "dart_employee_raw"
+priority = "P1"
+extract_strategy = "raw_id_range"
+extract_key = "raw_id"
+chunk_rows = 500000
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["raw_id"]
+jsonb_columns = ["raw_payload"]
+
+[[tables]]
+name = "dart_governance_raw"
+priority = "P1"
+extract_strategy = "raw_id_range"
+extract_key = "raw_id"
+chunk_rows = 500000
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["raw_id"]
+jsonb_columns = ["raw_payload"]
+
+# No bsns_year/reprt_code on this table — the receipt history is keyed by
+# (corp_code, rcept_no) with a calendar receipt date — so raw_id_range (which
+# requires the bsns_year/reprt_code partition pair) does not apply. ~1.2M small
+# rows, so a single unpartitioned full-table read is cheap and re-runnable.
+[[tables]]
+name = "dart_filing_receipt_raw"
+priority = "P1"
+extract_strategy = "full_table"
+output_partitions = []
+order_by = ["corp_code", "rcept_no"]
+jsonb_columns = ["raw_payload"]
+
+[[tables]]
+name = "dart_xbrl_document"
+priority = "P1"
+extract_strategy = "full_table"
+output_partitions = ["bsns_year", "reprt_code"]
+order_by = ["corp_code", "rcept_no"]
+jsonb_columns = ["raw_payload"]
+
+[[tables]]
+name = "dart_corp_master"
+priority = "P1"
+extract_strategy = "full_table"
+output_partitions = []
+order_by = ["ticker", "corp_code", "modify_date"]
+# N2: without this the column exports as a string instead of JSON.
+jsonb_columns = ["profile_raw"]
+
+# F-1. One row per corporation per month (~3,959/month), so it stays small for
+# years — a single unpartitioned read is cheap and re-runnable. No raw_id, so
+# raw_id_range does not apply.
+[[tables]]
+name = "dart_corp_profile_history"
+priority = "P1"
+extract_strategy = "full_table"
+output_partitions = []
+order_by = ["observed_month", "corp_code"]
+jsonb_columns = ["profile_raw"]
+
+[[tables]]
+name = "stock_master"
+priority = "P1"
+extract_strategy = "full_table"
+output_partitions = []
+order_by = ["market", "ticker"]
+
+[[tables]]
+name = "stock_master_snapshot"
+priority = "P1"
+extract_strategy = "full_table"
+output_partitions = []
+order_by = ["as_of_date", "snapshot_id"]
+
+[[tables]]
+name = "stock_master_snapshot_items"
+priority = "P1"
+extract_strategy = "snapshot_items"
+output_partitions = ["snapshot_date(as_of_date)"]
+order_by = ["snapshot_id", "market", "ticker"]
+
+[[tables]]
+name = "common_feature_observation_raw"
+priority = "P2"
+extract_strategy = "full_table"
+output_partitions = ["source"]
+order_by = ["series_id", "observation_date", "vintage"]
+jsonb_columns = ["raw_payload"]
+
+# Decision 7 (refactor §3.3 step 0): the one config table both the collector and
+# the DuckDB common-build mart read. Exported to the raw lake so compute reads the
+# same rows sj2 seeded — no series/catalog drift branch.
+[[tables]]
+name = "common_feature_series"
+priority = "P2"
+extract_strategy = "full_table"
+output_partitions = []
+order_by = ["series_id"]
+jsonb_columns = ["endpoint_params"]

@@ -17,6 +17,7 @@ use raw_parquet_exporter::export::{
 use raw_parquet_exporter::manifest::{read_checkpoint, validate_manifest};
 use raw_parquet_exporter::planner::{build_plan, PlanOptions};
 use raw_parquet_exporter::sample_validate::validate_raw_id_samples;
+use raw_parquet_exporter::schema::project_columns_by_table;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
@@ -117,9 +118,10 @@ async fn run_export(args: ExportArgs) -> Result<()> {
 
     let db = Db::connect(&runtime_config).await?;
     let table_names = vec![table.name.clone()];
-    let columns_by_table = db
+    let mut columns_by_table = db
         .fetch_columns(&runtime_config.source.schema, &table_names)
         .await?;
+    project_columns_by_table(std::slice::from_ref(&table), &mut columns_by_table)?;
     let columns = columns_by_table.get(&table.name).ok_or_else(|| {
         ExporterError::InvalidConfig(format!(
             "table `{}` was not found in schema `{}`",
@@ -253,9 +255,10 @@ async fn run_resume(args: ResumeArgs) -> Result<()> {
 
     let db = Db::connect(&runtime_config).await?;
     let table_names = vec![table.name.clone()];
-    let columns_by_table = db
+    let mut columns_by_table = db
         .fetch_columns(&runtime_config.source.schema, &table_names)
         .await?;
+    project_columns_by_table(std::slice::from_ref(&table), &mut columns_by_table)?;
     let columns = columns_by_table.get(&table.name).ok_or_else(|| {
         ExporterError::InvalidConfig(format!(
             "table `{}` was not found in schema `{}`",
@@ -350,6 +353,7 @@ async fn run_plan(args: PlanArgs) -> Result<()> {
         columns_by_table = db
             .fetch_columns(&runtime_config.source.schema, &table_names)
             .await?;
+        project_columns_by_table(&selected_tables, &mut columns_by_table)?;
 
         for table in &selected_tables {
             if !columns_by_table.contains_key(&table.name) {

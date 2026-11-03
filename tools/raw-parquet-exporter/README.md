@@ -221,3 +221,29 @@ bin/kr-raw-parquet-export.sh --snapshot-date 2026-09-30             # 전체 (�
   `max_children=1`, timeout 3시간. 선행 조건은 18:30 KR chain, 20:00\~20:30 수집,
   23:00 `sdc_daily_freshness` 통과다. 23:35 시작이면 23:30 앵커(존재하는 chain 시각)와 안 겹친다. 그 전에 시작하면 marker의
   `collector_overlap`이 참으로 찍힐 수 있다(정보용, modeler는 안 본다). 첫 실행은 `--dry-run`으로 본다.
+
+### 야간 profile (컬럼 줄이기, 기본은 꺼짐)
+
+`config/export_tables_nightly.toml`은 `export_tables.toml`과 표 20개·청크·파티션이 같고, 큰 두 표에만
+`columns = [...]`가 있다 (`dart_xbrl_fact_raw` 15개 = modeler 서빙이 읽는 14개 + 청크 키 `raw_id`,
+`krx_security_flow_raw` 6개). `columns`가 있으면 그 컬럼만 SELECT하고 parquet·manifest 스키마 해시도
+그 컬럼으로 만든다. 키·파티션·`order_by` 컬럼을 빼거나 없는 컬럼을 적으면 설정을 읽을 때 오류다.
+`jsonb_columns`에 있는 컬럼이 빠지는 것은 괜찮다. 연구용 전체 export는 기존 파일 그대로다.
+
+- 래퍼: `bin/raw-parquet-export-all.sh --profile nightly` (또는 `SDC_RAW_PARQUET_PROFILE=nightly`).
+  `_SUCCESS.json`에 `"profile"`이, `_manifests/export_profile`에 같은 값이 남는다. 같은 snapshot
+  날짜를 다른 profile로 다시 돌리면(`--force` 없이) 거부한다.
+- sj2: `SDC_KR_EXPORT_PROFILE=nightly`, `SDC_KR_EXPORT_JOBS=2`(1\~2) (`deploy/prod/bin/kr-raw-parquet-export.sh`).
+- 로컬 비교 (full과 nightly를 같은 DB에서):
+
+```bash
+# 로컬 Postgres(mydb) 또는 --route remote 로 같은 pg snapshot 에서 두 번 내보낸다.
+bin/raw-parquet-export-all.sh --route local --profile full    --consistent-snapshot --snapshot-date 2099-01-01
+bin/raw-parquet-export-all.sh --route local --profile nightly --consistent-snapshot --snapshot-date 2099-01-02
+# (날짜를 달리해야 profile 이 섞이지 않는다. 두 실행 사이에 DB 가 바뀌지 않아야 한다.)
+# 같은 snapshot id 가 아니면 행이 다를 수 있으니, 비교는 DB 가 정지된 시점에서 한다.
+# nightly 의 두 표를 DuckDB 로 full 의 같은 컬럼과 비교:
+#   SELECT count(*) FROM (SELECT <cols> FROM read_parquet('<full>/**/*.parquet') EXCEPT
+#                         SELECT <cols> FROM read_parquet('<nightly>/**/*.parquet'))   -- 0 이어야 한다
+# 이어서 modeler kr_live_prepare 를 두 raw_root 로 각각 돌려 피쳐·순위를 대조한다.
+```

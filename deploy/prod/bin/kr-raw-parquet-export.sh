@@ -9,8 +9,20 @@
 #       호스트   ${STOCK_DATA_HOST_DIR:-/home/whi/data/stock_data}/kr/raw/raw_postgres/...
 # route=remote·source=sj2_remote는 맥 경로와 같아 modeler 계약(_SUCCESS.json)이 안 바뀐다.
 #
-# 고정값: --jobs 1 (DB 읽기 연결 1개), --no-force(기존 표는 건너뛰거나 이어받음),
-# manifest validation 켬. 이 wrapper는 --force·--route·--jobs·--no-validate를 받지 않는다.
+# 고정값: --no-force(기존 표는 건너뛰거나 이어받음), manifest validation 켬.
+# 이 wrapper는 --force·--route·--jobs·--profile·--no-validate를 명령줄로 받지 않는다.
+# 동시 표 수와 컬럼 범위는 아래 환경변수로만 고른다 (기본값은 예전 동작과 같다).
+#
+# 환경변수:
+#   SDC_KR_EXPORT_JOBS       동시에 내보낼 표 수. 1 또는 2 (기본 1). 서버는 4코어라 2까지만 연다.
+#   SDC_KR_EXPORT_PROFILE    full(기본) 또는 nightly.
+#                            full    = 20개 표 전체 컬럼 (연구용, 예전 동작).
+#                            nightly = 같은 20개 표, 큰 두 표(dart_xbrl_fact_raw·
+#                                      krx_security_flow_raw)만 서빙이 읽는 컬럼으로 줄임
+#                                      (tools/raw-parquet-exporter/config/export_tables_nightly.toml).
+#                            _SUCCESS.json에 "profile" 키가 남는다. 같은 snapshot 날짜를
+#                            다른 profile로 다시 돌리면 거부한다(다른 날짜를 쓴다).
+#                            되돌리기는 이 변수를 지우면(=full) 된다.
 #
 # 옵션:
 #   --snapshot-date YYYY-MM-DD   기본은 오늘(KST). SDC_KR_EXPORT_SNAPSHOT_DATE로도 준다.
@@ -46,6 +58,8 @@ source "$script_dir/lib/sdc-wrapper.sh"
 snapshot_date="${SDC_KR_EXPORT_SNAPSHOT_DATE:-$(TZ=Asia/Seoul date +%F)}"
 dry_run=0
 consistent_snapshot="${SDC_KR_EXPORT_CONSISTENT_SNAPSHOT:-0}"
+export_profile="${SDC_KR_EXPORT_PROFILE:-full}"
+export_jobs="${SDC_KR_EXPORT_JOBS:-1}"
 
 while (($#)); do
   case "$1" in
@@ -77,7 +91,22 @@ if ! [[ "$snapshot_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
   exit 2
 fi
 
-args=(--route remote --direct-db --jobs 1 --no-build --snapshot-date "$snapshot_date")
+case "$export_profile" in
+  full | nightly) ;;
+  *)
+    sdc_log "invalid SDC_KR_EXPORT_PROFILE: $export_profile (expected full or nightly)"
+    exit 2
+    ;;
+esac
+case "$export_jobs" in
+  1 | 2) ;;
+  *)
+    sdc_log "invalid SDC_KR_EXPORT_JOBS: $export_jobs (expected 1 or 2)"
+    exit 2
+    ;;
+esac
+
+args=(--route remote --direct-db --jobs "$export_jobs" --no-build --snapshot-date "$snapshot_date")
 if [[ "$dry_run" == "1" ]]; then
   args+=(--dry-run)
 fi
@@ -87,6 +116,11 @@ if [[ "$consistent_snapshot" == "1" ]]; then
 elif [[ "$consistent_snapshot" != "0" ]]; then
   sdc_log "invalid SDC_KR_EXPORT_CONSISTENT_SNAPSHOT: $consistent_snapshot (expected 0 or 1)"
   exit 2
+fi
+
+# full은 옵션을 붙이지 않아 예전 명령줄과 글자까지 같다.
+if [[ "$export_profile" != "full" ]]; then
+  args+=(--profile "$export_profile")
 fi
 
 export SDC_RUN_ENTRYPOINT=/app/bin/raw-parquet-export-all.sh
