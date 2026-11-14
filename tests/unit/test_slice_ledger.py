@@ -12,7 +12,7 @@ from datetime import timedelta
 
 from collector.kr.domain.enums import SliceStatus, Source
 from collector.kr.domain.models import CollectionSliceState, UpsertResult
-from collector.kr.util.slice_ledger import SliceLedger
+from collector.kr.util.slice_ledger import SliceLedger, stable_key_hash
 from collector.kr.util.time import now_kst
 
 ENDPOINT = "empSttus"
@@ -296,3 +296,81 @@ def test_a_forced_run_still_writes_the_ledger() -> None:
     (written,) = storage.written
     assert written.status is SliceStatus.SUCCESS
     assert written.actual_rows == 5
+
+
+# --------------------------------------------------------------------------
+# no-data TTL spread
+# --------------------------------------------------------------------------
+
+
+def _aged_no_data(keys: list[str], days: float) -> _FakeStorage:
+    at = now_kst() - timedelta(days=days)
+    return _FakeStorage([_state(k, SliceStatus.NO_DATA, updated_at=at) for k in keys])
+
+
+def test_stable_key_hash_is_pinned() -> None:
+    # Fixed values: built-in ``hash()`` is salted per process and would break
+    # these, and a changed algorithm would silently reshuffle every key.
+    assert stable_key_hash("00126380:2025:11011:OFS") == stable_key_hash("00126380:2025:11011:OFS")
+    assert stable_key_hash("a") == 0xCA978112CA1BBDCA
+    assert stable_key_hash("") == 0xE3B0C44298FC1C14
+
+
+def test_zero_spread_matches_the_single_ttl_behaviour() -> None:
+    keys = [f"k{i}" for i in range(200)]
+    for age, expect_pending in ((29, False), (31, True)):
+        storage = _aged_no_data(keys, age)
+        default = _ledger(storage).plan(keys)
+        explicit = _ledger(storage, no_data_ttl_spread_days=0).plan(keys)
+        assert explicit == default
+        assert (default.pending == keys) is expect_pending
+        assert (default.skipped_no_data == keys) is (not expect_pending)
+
+
+def test_spread_splits_a_cohort_and_is_deterministic() -> None:
+    keys = [f"k{i}" for i in range(700)]
+    storage = _aged_no_data(keys, 30.5)
+
+    first = _ledger(storage, no_data_ttl_spread_days=7).plan(keys)
+    second = _ledger(storage, no_data_ttl_spread_days=7).plan(keys)
+
+    assert first.pending and first.skipped_no_data
+    assert first.pending == second.pending
+    assert first.skipped_no_data == second.skipped_no_data
+    # offset 0 expires at day 30; the other offsets are still inside their TTL.
+    assert all(stable_key_hash(k) % 7 == 0 for k in first.pending)
+    assert all(stable_key_hash(k) % 7 != 0 for k in first.skipped_no_data)
+
+
+def test_every_key_is_pending_after_ttl_plus_spread() -> None:
+    keys = [f"k{i}" for i in range(700)]
+    plan = _ledger(_aged_no_data(keys, 37.5), no_data_ttl_spread_days=7).plan(keys)
+
+    assert plan.pending == keys
+    assert plan.skipped_no_data == []
+
+
+def test_no_key_expires_before_the_base_ttl_with_spread() -> None:
+    keys = [f"k{i}" for i in range(700)]
+    plan = _ledger(_aged_no_data(keys, 29), no_data_ttl_spread_days=7).plan(keys)
+
+    assert plan.pending == []
+
+
+def test_spread_offsets_are_roughly_uniform() -> None:
+    keys = [f"{i:08d}:2025:11011:CFS" for i in range(3500)]
+    counts = [0] * 7
+    for k in keys:
+        counts[stable_key_hash(k) % 7] += 1
+
+    # expected 500 each; a loose band still catches a skewed hash.
+    assert all(400 <= c <= 600 for c in counts), counts
+
+
+def test_spread_is_ignored_when_ttl_is_none() -> None:
+    keys = ["a", "b"]
+    plan = _ledger(_aged_no_data(keys, 400), no_data_ttl_days=None, no_data_ttl_spread_days=7).plan(
+        keys
+    )
+
+    assert plan.skipped_no_data == keys

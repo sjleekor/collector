@@ -25,6 +25,7 @@ per-package bugs.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -42,6 +43,16 @@ logger = logging.getLogger(__name__)
 #: ticker resumes, and a company that filed nothing for a period may file a
 #: correction later. ``success`` has no equivalent — it does not expire.
 DEFAULT_NO_DATA_TTL_DAYS = 30
+
+
+def stable_key_hash(key: str) -> int:
+    """Return a process-independent integer hash of *key*.
+
+    Python's built-in ``hash()`` is salted per process, so it cannot decide
+    anything that must agree between two runs. This is the first 8 bytes of the
+    SHA-256 digest, big-endian.
+    """
+    return int.from_bytes(hashlib.sha256(key.encode("utf-8")).digest()[:8], "big")
 
 
 @dataclass(slots=True)
@@ -90,6 +101,12 @@ class SliceLedger:
             same source must not share one, or they collide on slice keys.
         no_data_ttl_days: How long a ``no_data`` verdict stands. ``None`` keeps it
             indefinitely.
+        no_data_ttl_spread_days: Spread re-asks over this many extra days. Each
+            key's TTL becomes ``no_data_ttl_days + stable_key_hash(key) % spread``.
+            Verdicts written in one bulk run would otherwise all expire on the
+            same day and turn that day's run into a full re-ask. Applied at read
+            time, so rows already written are spread too. ``0`` (default) keeps
+            one TTL for every key. Ignored when ``no_data_ttl_days`` is ``None``.
     """
 
     def __init__(
@@ -99,6 +116,7 @@ class SliceLedger:
         source: Source,
         endpoint: str,
         no_data_ttl_days: int | None = DEFAULT_NO_DATA_TTL_DAYS,
+        no_data_ttl_spread_days: int = 0,
     ) -> None:
         self._storage = storage
         self._source = source
@@ -109,6 +127,7 @@ class SliceLedger:
         self._no_data_ttl_days = (
             None if no_data_ttl_days is None else max(0, no_data_ttl_days)
         )
+        self._no_data_ttl_spread_days = max(0, no_data_ttl_spread_days)
         self._pending_writes: list[CollectionSliceState] = []
 
     def plan(
@@ -146,6 +165,7 @@ class SliceLedger:
             if self._no_data_ttl_days is None
             else now_kst() - timedelta(days=self._no_data_ttl_days)
         )
+        spread = self._no_data_ttl_spread_days
 
         for key in slice_keys:
             state = states.get(key)
@@ -172,8 +192,11 @@ class SliceLedger:
                 continue
 
             if state.status is SliceStatus.NO_DATA:
-                if cutoff is None or (
-                    state.updated_at is not None and state.updated_at >= cutoff
+                key_cutoff = cutoff
+                if cutoff is not None and spread:
+                    key_cutoff = cutoff - timedelta(days=stable_key_hash(key) % spread)
+                if key_cutoff is None or (
+                    state.updated_at is not None and state.updated_at >= key_cutoff
                 ):
                     plan.skipped_no_data.append(key)
                 else:
