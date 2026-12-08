@@ -86,18 +86,22 @@ class TestGetTradingDays:
 
 
 class TestHolidays2027:
-    """2027 rows of the packaged CSV (provisional until KRX publishes the 2027 notice)."""
+    """2027 rows of the packaged CSV, checked against KRX's 2027 holiday list.
+
+    KRX data portal holiday list for 2027 (16 weekdays), downloaded 2026-12-08 and kept on
+    sj2-server under research_refs/krx_2027_holidays (sha256 of the 2027 file 344133599444...).
+    """
 
     def test_2027_weekday_closures(self) -> None:
         holidays = {d for d in load_holidays() if d.year == 2027 and d.weekday() < 5}
         assert holidays == {
             date(2027, 1, 1), date(2027, 2, 8), date(2027, 2, 9), date(2027, 3, 1),
-            date(2027, 5, 5), date(2027, 5, 13), date(2027, 8, 16), date(2027, 9, 14),
-            date(2027, 9, 15), date(2027, 9, 16), date(2027, 10, 4), date(2027, 10, 11),
-            date(2027, 12, 27), date(2027, 12, 31),
+            date(2027, 5, 3), date(2027, 5, 5), date(2027, 5, 13), date(2027, 7, 19),
+            date(2027, 8, 16), date(2027, 9, 14), date(2027, 9, 15), date(2027, 9, 16),
+            date(2027, 10, 4), date(2027, 10, 11), date(2027, 12, 27), date(2027, 12, 31),
         }
 
-    def test_2027_matches_xkrx(self) -> None:
+    def test_2027_matches_xkrx_except_new_substitute_holidays(self) -> None:
         import pytest
 
         xcals = pytest.importorskip("exchange_calendars")
@@ -105,4 +109,7 @@ class TestHolidays2027:
         holidays = load_holidays()
         ours = get_trading_days(date(2027, 1, 4), date(2027, 12, 30), holidays=holidays)
         theirs = [s.date() for s in cal.sessions_in_range("2027-01-04", "2027-12-30")]
-        assert ours == theirs
+        # Labor Day and Constitution Day became public holidays in 2026 with substitute days;
+        # XKRX does not know them, so it still lists their 2027 substitutes as sessions.
+        assert set(theirs) - set(ours) == {date(2027, 5, 3), date(2027, 7, 19)}
+        assert set(ours) <= set(theirs)
