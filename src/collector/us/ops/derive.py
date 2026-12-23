@@ -94,6 +94,19 @@ RECIPES: dict[str, Recipe] = {
         ("nasdaq_analyst_estimates",),
         raw_inputs=("nasdaq/analyst_earnings_forecast",),
     ),
+    # DoltHub 는 주 1회쯤 갱신된다. 매일 봐도 내용이 바뀐 날만 굳는다.
+    "dolt-eps-estimates": Recipe(
+        "collector.us.sources.dolt:load_eps_estimates",
+        ("dolt_eps_estimates",),
+        dolt_repo="earnings",
+        dolt_tables=("eps_estimate",),
+    ),
+    "dolt-sales-estimates": Recipe(
+        "collector.us.sources.dolt:load_sales_estimates",
+        ("dolt_sales_estimates",),
+        dolt_repo="earnings",
+        dolt_tables=("sales_estimate",),
+    ),
     "fundamentals": Recipe(
         "collector.us.sources.sec_bulk:load_companyfacts",
         ("fundamentals",),
