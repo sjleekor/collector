@@ -7,6 +7,7 @@ import inspect
 import json
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -234,3 +235,54 @@ def test_cli_registers_index_sync_with_runtime_end_default() -> None:
     assert args.groups == "kospi,kosdaq,krx"
     assert args.lookback_days == 7
     assert args.handler is app._handle_index_sync
+
+
+# ---------------------------------------------------------------- exit code
+
+
+def _run_cli(monkeypatch, result: svc.IndexSyncResult) -> int | str | None:
+    """Run ``index sync --incremental`` with the service replaced by *result*."""
+    import collector.kr.adapters.index_krx_openapi as adapter
+    import collector.kr.infra.db_postgres.repositories as repositories
+    import collector.kr.service.sync_krx_index as service
+    from collector.kr.cli import app
+
+    monkeypatch.setattr(app, "get_settings", lambda: SimpleNamespace(db_dsn="unused"))
+    monkeypatch.setattr(app, "_build_krx_openapi_client", lambda settings: object())
+    monkeypatch.setattr(adapter, "KrxOpenApiIndexProvider", lambda client: object())
+    monkeypatch.setattr(repositories, "PostgresStorage", lambda dsn: object())
+    monkeypatch.setattr(service, "sync_krx_index", lambda **kwargs: result)
+    args = app.build_parser().parse_args(
+        ["index", "sync", "--source", "krx-openapi", "--incremental"]
+    )
+    try:
+        args.handler(args)
+    except SystemExit as exc:
+        return exc.code
+    return None
+
+
+def test_cli_every_request_failed_exits_1(monkeypatch, capsys) -> None:
+    # 2026-12-24 20:10: one missing date in three groups, all three calls failed, 0 rows. That is
+    # below --max-consecutive-failures (5), so the run was not aborted and exited 0.
+    errors = {f"{g}/2026-12-23": "HTTP 403" for g in ("kospi", "kosdaq", "krx")}
+    result = svc.IndexSyncResult(calls=3, dates_skipped=15, failures=3, errors=errors)
+    assert _run_cli(monkeypatch, result) == 1
+    out = capsys.readouterr()
+    assert "❌ Index sync failed: all 3 attempted requests errored." in out.err
+    assert "Failures:        3" in out.out  # the summary still prints first
+
+
+def test_cli_partial_failure_and_quiet_runs_stay_exit_0(monkeypatch) -> None:
+    partial = svc.IndexSyncResult(
+        calls=3, dates_fetched=2, rows_upserted=80, failures=1, errors={"krx/2026-12-23": "boom"}
+    )
+    assert _run_cli(monkeypatch, partial) is None
+    assert _run_cli(monkeypatch, svc.IndexSyncResult(calls=0, dates_skipped=18)) is None
+    assert _run_cli(monkeypatch, svc.IndexSyncResult(calls=3, empty_dates=3)) is None
+
+
+def test_cli_aborted_run_exits_1(monkeypatch, capsys) -> None:
+    result = svc.IndexSyncResult(calls=5, failures=5, errors={"source_blocked": "5 in a row"})
+    assert _run_cli(monkeypatch, result) == 1
+    assert "Index sync aborted (source_blocked)" in capsys.readouterr().err
