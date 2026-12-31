@@ -12,7 +12,7 @@
 - **2026-09-20부터 미국 수집도 여기서 돈다** (미국 계획 D18). 이벤트 `sdc_daily_us`, 래퍼 `bin/us-daily.sh`, 볼륨 `/home/whi/data/stock_data:/stock_data`.
   이미지에 **`dolt` 2.3.5**가 들어갔다 (1.32GB → 1.43GB) — 미국 가격·IV/HV 원천이다.
 - **`us-nasdaq-analyst.sh`를 더했다 (2026-09-24, `v0.15.11`).** Nasdaq 애널리스트 추정치(`analyst/{symbol}/earnings-forecast`) 주 1회 전진 축적 — 아래 "`sdc_daily_us_nasdaq_analyst`" 절 참고. **같은 날 `v0.15.11` 배포 뒤 Cronicle에 등록했다.**
-- **DoltHub 컨센서스 두 표를 derive에 더했다 (2026-12-24, 미release).** `dolt_eps_estimates`·`dolt_sales_estimates`. raw(`raw/dolt/earnings`)는 2026-09-18부터 `us-daily.sh`가 매일 당기고 있어 **새 Cronicle 이벤트가 없다.** `us-derive-daily.sh` 기본 `--tables`에 들어가고, `us-derive.sh`(일 16:00)는 전체 표를 보므로 저절로 포함된다. 원천이 주 1회쯤 갱신돼 새 스냅샷도 그만큼만 생긴다(두 표 합쳐 약 100MB). PIT 축은 `date`가 아니라 `committed_at`이다.
+- **DoltHub 컨센서스 두 표를 derive에 더했다 (2026-12-24, `v0.18.6`).** `dolt_eps_estimates`·`dolt_sales_estimates`. raw(`raw/dolt/earnings`)는 2026-09-18부터 `us-daily.sh`가 매일 당기고 있어 **새 Cronicle 이벤트가 없다.** `us-derive-daily.sh` 기본 `--tables`에 들어가고, `us-derive.sh`(일 16:00)는 전체 표를 보므로 저절로 포함된다. 원천이 주 1회쯤 갱신돼 새 스냅샷도 그만큼만 생긴다(두 표 합쳐 약 100MB). PIT 축은 `date`가 아니라 `committed_at`이다.
 - **`v0.16.0`으로 이미지 런타임을 Python 3.14로 올렸다 (2026-10-07).** 최종 단계가 `python:3.14-slim-trixie`(3.14.8)이고, `UV_PYTHON_DOWNLOADS=never`·`UV_PYTHON=/usr/local/bin/python3`로 이미지 안 Python만 쓴다. 이미지 안 uv는 0.6.14 → 0.12.23이다. sj2가 2026-10-06 밤 Ubuntu 26.04로 올라가 serving venv(3.14.8)와 맞췄다. `src/`와 `deploy/prod/bin/`은 `v0.15.23`과 같다. CI는 3.12와 3.14에서 돈다.
 
 원격 `compose.yaml`과 `bin/*.sh` checksum은 현재 로컬 `deploy/prod`와 일치한다.
