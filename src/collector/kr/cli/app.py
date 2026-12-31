@@ -3095,6 +3095,7 @@ def _handle_index_sync(args: argparse.Namespace) -> None:
     if fatal:
         sys.exit(1)
     _exit_if_run_aborted(result.errors, "Index sync")
+    _exit_if_every_request_failed(result.calls, result.errors, "Index sync")
     if result.errors:
         print(f"⚠ Index sync completed with {len(result.errors)} errors.", file=sys.stderr)
     else:
