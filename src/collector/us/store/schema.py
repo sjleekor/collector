@@ -647,6 +647,46 @@ NASDAQ_ANALYST_ESTIMATES_ARROW = pyar.schema(
 )
 
 
+# --- dolt_eps_estimates · dolt_sales_estimates (source_expansion 10) ------------
+# DoltHub `earnings` 의 `eps_estimate`·`sales_estimate`. 주간 관측, 2017-10-26~.
+# clone 은 2026-09-18 부터 `us-daily` 가 매일 당기고 있다 — 여기서는 굳히기만 한다.
+#
+# **`date` 는 관측일이지 알 수 있던 시각이 아니다.** PIT 축은 `committed_at`
+# (그 관측일의 행이 저장소에 마지막으로 더해지거나 고쳐진 커밋 시각, UTC)이다.
+# 2021-04-25 까지의 관측일은 2021-04-21~26 에 한꺼번에 올라와 `committed_at` 이
+# 몇 년 뒤다 — 그 구간을 쓰려면 쓰는 쪽이 여유를 따로 정하고 근거를 적는다.
+#
+# **분할을 소급하지 않은 값이다** (AAPL 2020-08-30 12.92 → 09-06 3.23).
+# **Nasdaq 추정치와 이어 붙이지 않는다** — 같은 주·같은 회계연도인데 5% 이내로
+# 맞는 종목이 73%뿐이다. 그래서 `nasdaq_analyst_estimates` 와 표를 나눈다.
+
+_EPS = pyar.decimal128(7, 2)
+
+
+def _dolt_estimates_schema(value: pyar.DataType, *, recent: bool) -> pyar.Schema:
+    return pyar.schema(
+        [
+            ("date", pyar.date32()),  # 관측일
+            ("symbol", pyar.string()),
+            ("period", pyar.string()),  # Current/Next × Quarter/Year
+            ("period_end_date", pyar.date32()),
+            ("consensus", value),
+            *([("recent", value)] if recent else []),
+            ("n_estimates", pyar.int16()),
+            ("high", value),
+            ("low", value),
+            ("year_ago", value),
+            ("committed_at", pyar.timestamp("us", tz="UTC")),  # PIT 축
+            ("observed_at", pyar.timestamp("us", tz="UTC")),
+            ("source_rev", pyar.string()),  # dolt 커밋 해시
+        ]
+    )
+
+
+DOLT_EPS_ESTIMATES_ARROW = _dolt_estimates_schema(_EPS, recent=True)
+DOLT_SALES_ESTIMATES_ARROW = _dolt_estimates_schema(pyar.int64(), recent=False)
+
+
 # --- 유니버스 v2 표 넷 (설계 20261006_universe_v2/02 §2) ---------------------------
 # v1(universe_daily·listing_snapshots)과 **섞지 않는다.** v2 입력은 이 표에만 쓴다.
 #
@@ -740,6 +780,8 @@ ARROW_SCHEMAS: dict[str, pyar.Schema] = {
     "ftd_fails": FTD_FAILS_ARROW,
     "cusip_symbol_pit": CUSIP_SYMBOL_PIT_ARROW,
     "nasdaq_analyst_estimates": NASDAQ_ANALYST_ESTIMATES_ARROW,
+    "dolt_eps_estimates": DOLT_EPS_ESTIMATES_ARROW,
+    "dolt_sales_estimates": DOLT_SALES_ESTIMATES_ARROW,
     "thirteenf_submissions": THIRTEENF_SUBMISSIONS_ARROW,
     "inst_holdings_q": INST_HOLDINGS_Q_ARROW,
     "listing_snapshots_v2": LISTING_SNAPSHOTS_V2_ARROW,

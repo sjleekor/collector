@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import subprocess
 from datetime import UTC, datetime
 from datetime import date as _date
@@ -305,3 +307,156 @@ def load_corp_actions(
             f.unlink(missing_ok=True)
         stats = verify_snapshot(out, "corp_actions", unique_on=("symbol", "ex_date", "kind"))
     return {"path": dest, "source_rev": rev, "observed_at": observed_at, **stats}
+
+
+def observation_commits(repo: Path, table: str) -> dict[_date, datetime]:
+    """관측일 → 그 관측일의 행이 **마지막으로** 더해지거나 고쳐진 커밋 시각(UTC).
+
+    추정치 표의 PIT 축이다. ``date`` 는 원천이 적은 관측일이라 공개보다 이르다.
+    한 관측일이 여러 커밋에 걸치면 늦은 쪽을 쓴다 — 이르게 잡으면 미래를 본다.
+
+    ``dolt_diff_<table>`` 시스템 표를 쓰지 않는다. 스키마가 바뀐 앞쪽 커밋을 말없이
+    빼먹는다 (2026-12-24 실측: ``eps_estimate`` 데이터 커밋 302개 중 120개만 나온다).
+    커밋 메시지의 날짜도 안 쓴다 — 관측일과 다를 때가 있다(12-07 관측이 "12-09 update").
+    """
+    listed = _run(
+        repo,
+        "sql",
+        "-r",
+        "csv",
+        "-q",
+        "select commit_hash, date from dolt_diff "
+        f"where table_name = '{table}' and data_change = 1 order by date",
+    )
+    commits = [row for row in csv.reader(io.StringIO(listed)) if row][1:]
+    if not commits:
+        raise DoltError(f"{repo}: {table} 의 커밋 이력이 없다 (얕은 clone 인가)")
+
+    out: dict[_date, datetime] = {}
+    # 한 번에 다 넘기면 인자 길이 한도에 걸린다 — 나눠 보낸다
+    for i in range(0, len(commits), 100):
+        statements = ";".join(
+            f"select cast(to_date as char) as d, '{at}' as c "
+            f"from dolt_diff('{rev}~', '{rev}', '{table}') "
+            "where diff_type <> 'removed' group by to_date"
+            for rev, at in commits[i : i + 100]
+        )
+        for row in csv.reader(io.StringIO(_run(repo, "sql", "-r", "csv", "-q", statements))):
+            if len(row) != 2 or row == ["d", "c"]:
+                continue
+            day = _date.fromisoformat(row[0][:10])
+            at = datetime.fromisoformat(row[1]).replace(tzinfo=UTC)
+            if day not in out or at > out[day]:
+                out[day] = at
+    return out
+
+
+def _load_estimates(
+    root: DataRoot,
+    source_table: str,
+    table: str,
+    *,
+    snapshot_date: _date | str,
+    observed_at: datetime | None,
+    work_dir: Path | None,
+) -> dict[str, object]:
+    import duckdb
+
+    from collector.us.store.schema import ARROW_SCHEMAS
+
+    observed_at = observed_at or datetime.now(UTC)
+    repo = repo_dir(root, "earnings")
+    rev = head_commit(repo)
+    commits = observation_commits(repo, source_table)
+    work_dir = work_dir or (root.output / "_tmp")
+    staged = export_table(repo, source_table, work_dir / f"{source_table}.parquet")
+
+    #: 우리 칸 이름 → 원천 칸 이름. 나머지는 이름이 같다
+    renamed = {"symbol": "act_symbol", "n_estimates": "count"}
+    types = {"date": "DATE", "period_end_date": "DATE", "n_estimates": "SMALLINT"}
+    added = ("committed_at", "observed_at", "source_rev")
+    columns = ",\n                       ".join(
+        f'CAST(e."{src}" AS {types[name]}) AS {name}' if name in types else f'e."{src}" AS {name}'
+        for name in ARROW_SCHEMAS[table].names
+        if name not in added
+        for src in (renamed.get(name, name),)
+    )
+    dest = snapshot_path(root, table, snapshot_date)
+    try:
+        with staged_snapshot(dest) as out:
+            con = duckdb.connect()
+            con.register(
+                "commits",
+                pyar.table(
+                    {
+                        "day": pyar.array(list(commits), type=pyar.date32()),
+                        "at": pyar.array(
+                            list(commits.values()), type=pyar.timestamp("us", tz="UTC")
+                        ),
+                    }
+                ),
+            )
+            orphans = con.execute(
+                f"""
+                SELECT DISTINCT CAST(date AS DATE) FROM read_parquet('{staged}')
+                WHERE CAST(date AS DATE) NOT IN (SELECT day FROM commits) ORDER BY 1
+                """
+            ).fetchall()
+            if orphans:
+                raise DoltError(
+                    f"{source_table}: 커밋 시각을 못 찾은 관측일 {len(orphans)}개 "
+                    f"(첫 날 {orphans[0][0]}) — PIT 축 없이 굳히지 않는다"
+                )
+            con.execute(
+                f"""
+                COPY (
+                    SELECT {columns},
+                           c.at AS committed_at,
+                           CAST(? AS TIMESTAMP WITH TIME ZONE) AS observed_at,
+                           CAST(? AS VARCHAR) AS source_rev
+                    FROM read_parquet('{staged}') e
+                    JOIN commits c ON c.day = CAST(e.date AS DATE)
+                ) TO '{out}' (FORMAT PARQUET, COMPRESSION ZSTD)
+                """,
+                [observed_at, rev],
+            )
+            stats = verify_snapshot(out, table, unique_on=("date", "symbol", "period"))
+    finally:
+        staged.unlink(missing_ok=True)
+    return {"path": dest, "source_rev": rev, "observed_at": observed_at, **stats}
+
+
+def load_eps_estimates(
+    root: DataRoot,
+    *,
+    snapshot_date: _date | str,
+    observed_at: datetime | None = None,
+    work_dir: Path | None = None,
+) -> dict[str, object]:
+    """``earnings/eps_estimate`` 전체 이력을 ``dolt_eps_estimates`` 로 굳힌다."""
+    return _load_estimates(
+        root,
+        "eps_estimate",
+        "dolt_eps_estimates",
+        snapshot_date=snapshot_date,
+        observed_at=observed_at,
+        work_dir=work_dir,
+    )
+
+
+def load_sales_estimates(
+    root: DataRoot,
+    *,
+    snapshot_date: _date | str,
+    observed_at: datetime | None = None,
+    work_dir: Path | None = None,
+) -> dict[str, object]:
+    """``earnings/sales_estimate`` 전체 이력을 ``dolt_sales_estimates`` 로 굳힌다."""
+    return _load_estimates(
+        root,
+        "sales_estimate",
+        "dolt_sales_estimates",
+        snapshot_date=snapshot_date,
+        observed_at=observed_at,
+        work_dir=work_dir,
+    )
